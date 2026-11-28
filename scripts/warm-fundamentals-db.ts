@@ -8,11 +8,14 @@
  *   npm run stocks:warm-fundamentals -- --limit 50
  *   npm run stocks:warm-fundamentals -- --from 100 --limit 100
  *   npm run stocks:warm-fundamentals -- --ticker AAPL,MSFT
+ *   npm run stocks:warm-fundamentals -- --incremental   (default)
  *   npm run stocks:warm-fundamentals -- --skip-existing
+ *   npm run stocks:warm-fundamentals -- --force
  *   npm run stocks:warm-fundamentals -- --sp500
  *   npm run stocks:warm-fundamentals -- --all-tickers --limit 200
  *
  * Default universe: all tickers in `stocks` table (~10k from SEC import).
+ * Default mode: incremental — submissions check only; full ingest if newer 10-K/10-Q.
  */
 import fs from "node:fs";
 import { closePool, getDatabaseUrl, loadEnvFile } from "../src/db/pool.js";
@@ -38,6 +41,7 @@ function parseArgs(argv: string[]) {
   let delayMs = DEFAULT_DELAY_MS;
   let skipExisting = false;
   let force = false;
+  let incremental = false;
   let universe: "stocks-db" | "sp500" | "all-tickers" = "stocks-db";
 
   for (let i = 0; i < argv.length; i++) {
@@ -56,6 +60,8 @@ function parseArgs(argv: string[]) {
       skipExisting = true;
     } else if (arg === "--force") {
       force = true;
+    } else if (arg === "--incremental") {
+      incremental = true;
     } else if (arg === "--all-tickers") {
       universe = "all-tickers";
     } else if (arg === "--sp500") {
@@ -65,7 +71,7 @@ function parseArgs(argv: string[]) {
     }
   }
 
-  return { from, limit, tickersCsv, symbolsFile, delayMs, skipExisting, force, universe };
+  return { from, limit, tickersCsv, symbolsFile, delayMs, skipExisting, force, incremental, universe };
 }
 
 function loadTickersFromFile(filePath: string): string[] {
@@ -124,9 +130,10 @@ async function main() {
     return;
   }
 
+  const mode = opts.force ? "force" : opts.skipExisting ? "skip-existing" : "incremental";
   console.log(
     `Ingesting SEC fundamentals for ${tickers.length} ticker(s)` +
-      (opts.skipExisting && !opts.force ? " (skipping already stored)" : "") +
+      ` · mode=${mode}` +
       ` · delay ${opts.delayMs}ms`
   );
   if (opts.from > 0 || opts.limit != null) {
@@ -137,11 +144,12 @@ async function main() {
   const result = await ingestFundamentalsForTickers({
     tickers,
     delayMs: opts.delayMs,
-    skipExisting: opts.skipExisting,
-    force: opts.force,
-    onProgress: ({ index, total, ticker, status, quarterlyPeriods, annualPeriods, error }) => {
+    mode,
+    onProgress: ({ index, total, ticker, status, reason, quarterlyPeriods, annualPeriods, error }) => {
       if (status === "skipped") {
-        process.stdout.write(`[${index}/${total}] ${ticker}… skipped (already in DB)\n`);
+        process.stdout.write(
+          `[${index}/${total}] ${ticker}… skipped (${reason || "already in DB"})\n`
+        );
         return;
       }
       if (status === "ok") {

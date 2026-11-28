@@ -8,7 +8,8 @@ $Log = "data\logs\fundamentals-scrape-$(Get-Date -Format 'yyyy-MM-dd').log"
 $stamp = Get-Date -Format "o"
 Add-Content -Path $Log -Value "==== $stamp starting fundamentals-scrape ====" -Encoding utf8
 
-$extra = if ($env:FUNDAMENTALS_SCRAPE_ARGS) { $env:FUNDAMENTALS_SCRAPE_ARGS } else { "--force" }
+# Empty = job default (--incremental). Set FUNDAMENTALS_SCRAPE_ARGS="--force" for full rebuild.
+$extra = if ($env:FUNDAMENTALS_SCRAPE_ARGS) { $env:FUNDAMENTALS_SCRAPE_ARGS } else { "" }
 cmd /c "npm run job:fundamentals-scrape -- $extra >> `"$Log`" 2>&1"
 $code = $LASTEXITCODE
 

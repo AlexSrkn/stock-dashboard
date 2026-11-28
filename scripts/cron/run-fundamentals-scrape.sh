@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Linux production wrapper for fundamentals scrape (SEC 10-K / 10-Q).
-# Uses --force so tickers that already have older periods still pick up new 10-Qs.
+# Default: incremental (full ingest only when SEC has a newer 10-K/10-Q).
+# Override with FUNDAMENTALS_SCRAPE_ARGS="--force" if needed.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -25,8 +26,8 @@ if ! command -v npm >/dev/null 2>&1; then
   exit 127
 fi
 
-# Extra args from env or defaults: force re-ingest so Q2 10-Qs replace stale skips.
-EXTRA_ARGS="${FUNDAMENTALS_SCRAPE_ARGS:---force}"
+# Empty = job default (--incremental). Set FUNDAMENTALS_SCRAPE_ARGS="--force" for full rebuild.
+EXTRA_ARGS="${FUNDAMENTALS_SCRAPE_ARGS:-}"
 
 set +e
 # shellcheck disable=SC2086

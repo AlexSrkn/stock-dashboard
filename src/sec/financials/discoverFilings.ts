@@ -67,6 +67,34 @@ export interface DiscoverFinancialFilingsOptions {
   currentLimit?: number;
 }
 
+/**
+ * Latest 10-K / 10-Q (and foreign equivalents) filing + period markers from
+ * submissions — cheap freshness check before downloading Company Facts.
+ */
+export function latestFinancialFilingMarkers(submissions: SecCompanySubmissions): {
+  maxFilingDate: string | null;
+  maxReportDate: string | null;
+} {
+  const recent = submissions.filings?.recent;
+  if (!recent?.form?.length) return { maxFilingDate: null, maxReportDate: null };
+
+  let maxFilingDate: string | null = null;
+  let maxReportDate: string | null = null;
+  for (let i = 0; i < recent.form.length; i++) {
+    const form = String(recent.form[i] ?? "");
+    if (!matchesFormGroup(form, "10-K") && !matchesFormGroup(form, "10-Q")) continue;
+    const filed = String(recent.filingDate?.[i] ?? "").slice(0, 10);
+    const report = String(recent.reportDate?.[i] ?? "").slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(filed) && (!maxFilingDate || filed > maxFilingDate)) {
+      maxFilingDate = filed;
+    }
+    if (/^\d{4}-\d{2}-\d{2}$/.test(report) && (!maxReportDate || report > maxReportDate)) {
+      maxReportDate = report;
+    }
+  }
+  return { maxFilingDate, maxReportDate };
+}
+
 export function discoverFinancialFilings(
   submissions: SecCompanySubmissions,
   cik: number | string,

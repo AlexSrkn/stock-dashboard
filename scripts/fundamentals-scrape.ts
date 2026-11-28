@@ -13,7 +13,11 @@
  *   npm run job:fundamentals-scrape -- --sp500
  *   npm run job:fundamentals-scrape -- --ticker=AAPL,MSFT
  *   npm run job:fundamentals-scrape -- --force
+ *   npm run job:fundamentals-scrape -- --skip-existing
  *   npm run job:fundamentals-scrape -- --force --skip-warm
+ *
+ * Default mode is --incremental: a light SEC submissions check per ticker,
+ * then full Company Facts ingest only when a newer 10-K/10-Q exists.
  *
  * Schedule:
  *   Windows: scripts/cron/run-fundamentals-scrape.ps1
@@ -66,26 +70,38 @@ function skip(name: string, reason: string): StepResult {
 }
 
 function passthroughArgs(): string[] {
-  const skipFlags = new Set(["--dry-run", "--skip-warm", "--force"]);
+  const skipFlags = new Set([
+    "--dry-run",
+    "--skip-warm",
+    "--force",
+    "--skip-existing",
+    "--incremental",
+  ]);
   return process.argv.slice(2).filter((a) => !skipFlags.has(a) && !a.startsWith("--dry-run="));
 }
 
 async function main() {
   const dryRun = hasFlag("--dry-run");
   const skipWarm = hasFlag("--skip-warm");
-  const extra = passthroughArgs();
-  const skipExisting = !hasFlag("--force");
-  const ingestArgs = [
-    ...(skipExisting ? ["--skip-existing"] : []),
-    ...extra,
-  ];
+  const force = hasFlag("--force");
+  const skipExisting = hasFlag("--skip-existing");
+  const extra = passthroughArgs().filter(
+    (a) => a !== "--incremental" && a !== "--skip-existing" && a !== "--force"
+  );
+  // Default: incremental (only ingest when SEC has a newer filing).
+  const modeFlag = force
+    ? "--force"
+    : skipExisting
+      ? "--skip-existing"
+      : "--incremental";
+  const ingestArgs = [modeFlag, ...extra];
 
   if (!existsSync(LOG_DIR)) mkdirSync(LOG_DIR, { recursive: true });
 
   console.log("Fundamentals scrape job (SEC 10-K / 10-Q)");
   console.log(`  when: ${new Date().toISOString()}`);
   console.log(`  universe: stocks table (default; use --sp500 for S&P 500 only)`);
-  console.log(`  skip-existing: ${skipExisting}`);
+  console.log(`  mode: ${modeFlag.slice(2)}`);
   console.log(`  warm caches: ${skipWarm ? "no (--skip-warm)" : "yes"}`);
   if (dryRun) console.log("  mode: dry-run (no commands executed)");
 
