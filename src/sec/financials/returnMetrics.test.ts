@@ -7,6 +7,7 @@ import {
   computeTtmRoe,
   resolveReturnMetricsForRow,
   selectTtmIncomeQuarters,
+  synthesizeQ4FromAnnual,
 } from "./returnMetrics.js";
 import { extractFinancialsFromCompanyFacts } from "./extractFacts.js";
 import type { FinancialPeriodRow, SecCompanyFacts } from "./types.js";
@@ -400,4 +401,88 @@ test("buildFinancialsFromPeriods surfaces synthesized Q4 from 10-K as latest qua
   assert.match(String(q4.inclusionReason || ""), /synthesized Q4/i);
   assert.equal(quarterly[0]?.fp, "Q4");
   assert.equal(quarterly[0]?.end, "2026-09-26");
+});
+
+test("synthesizeQ4FromAnnual derives Q4 cash flow as FY minus 9M YTD", () => {
+  const q = (
+    end: string,
+    fp: string,
+    fy: number,
+    ni: number,
+    ocf: number,
+    bucket: "quarter" | "nine_m_ytd"
+  ): FinancialPeriodRow => ({
+    end,
+    filed: end,
+    form: "10-Q",
+    fp,
+    fy,
+    accessionNumber: `${fy}-${fp}`,
+    metrics: {
+      net_income: ni,
+      revenue: ni * 3,
+      operating_cash_flow: ocf,
+      capital_expenditures: bucket === "nine_m_ytd" ? 6.8e9 : 2e9,
+    },
+    metricDetails:
+      bucket === "nine_m_ytd"
+        ? {
+            operating_cash_flow: {
+              reportedValue: ocf,
+              normalizedQuarterValue: null,
+              durationDays: 273,
+              durationBucket: "nine_m_ytd",
+            },
+            capital_expenditures: {
+              reportedValue: 6.8e9,
+              normalizedQuarterValue: null,
+              durationDays: 273,
+              durationBucket: "nine_m_ytd",
+            },
+          }
+        : {},
+    metricSources: {},
+    derived: {},
+  });
+
+  const quarterly = [
+    q("2025-12-27", "Q1", 2026, 30e9, 20e9, "quarter"),
+    q("2026-03-28", "Q2", 2026, 28e9, 25e9, "quarter"),
+    q("2026-06-27", "Q3", 2026, 30e9, 117e9, "nine_m_ytd"),
+  ];
+  const annual: FinancialPeriodRow[] = [
+    {
+      end: "2026-09-26",
+      filed: "2026-11-03",
+      form: "10-K",
+      fp: "FY",
+      fy: 2026,
+      accessionNumber: "fy-2026",
+      metrics: {
+        net_income: 132e9,
+        revenue: 400e9,
+        operating_cash_flow: 145e9,
+        capital_expenditures: 9e9,
+        investing_cash_flow: -17e9,
+        financing_cash_flow: -127e9,
+      },
+      metricDetails: {},
+      metricSources: {
+        operating_cash_flow: {
+          gaapTag: "NetCashProvidedByUsedInOperatingActivities",
+          namespace: "us-gaap",
+          accn: "fy",
+          filed: "2026-11-03",
+          form: "10-K",
+        },
+      },
+      derived: {},
+    },
+  ];
+
+  const syn = synthesizeQ4FromAnnual(quarterly, annual);
+  assert.equal(syn.length, 1);
+  assert.equal(syn[0]?.metrics.operating_cash_flow, 28e9);
+  assert.equal(syn[0]?.metrics.capital_expenditures, 2.2e9);
+  assert.equal(syn[0]?.metricDetails.operating_cash_flow?.durationBucket, "quarter");
 });

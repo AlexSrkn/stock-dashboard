@@ -130,8 +130,8 @@ export async function loadStoredFundamentalsFreshness(
 }
 
 /**
- * Tickers with a quarterly Q4 row that still lacks diluted EPS — need a re-ingest
- * so 10-K / earnings 8-K enrichment can fill per-share fields.
+ * Tickers with a quarterly Q4 row missing diluted EPS or operating cash flow —
+ * need a re-ingest so 10-K / 8-K enrichment and FY−YTD cash-flow fill can run.
  */
 export async function loadTickersNeedingQ4PerShareBackfill(
   pool: pg.Pool = getPool()
@@ -142,7 +142,10 @@ export async function loadTickersNeedingQ4PerShareBackfill(
      WHERE statement_scope = 'quarterly'
        AND fiscal_period = 'Q4'
        AND ticker IS NOT NULL AND BTRIM(ticker) <> ''
-       AND (metrics->>'eps_diluted' IS NULL OR BTRIM(metrics->>'eps_diluted') = '')`
+       AND (
+         metrics->>'eps_diluted' IS NULL OR BTRIM(metrics->>'eps_diluted') = ''
+         OR metrics->>'operating_cash_flow' IS NULL OR BTRIM(metrics->>'operating_cash_flow') = ''
+       )`
   );
   return new Set(res.rows.map((r) => r.ticker));
 }

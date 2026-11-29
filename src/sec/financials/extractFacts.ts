@@ -12,7 +12,7 @@ import {
   INSTANT_PRIMARY_METRICS,
   periodCanonicalKey,
 } from "./periodRows.js";
-import { synthesizeQ4FromAnnual } from "./returnMetrics.js";
+import { mergeSynthesizedQ4Rows, synthesizeQ4FromAnnual } from "./returnMetrics.js";
 import {
   classifyDuration,
   durationBucketLabel,
@@ -819,12 +819,14 @@ export function buildFinancialsFromPeriods(
   };
 } {
   // 10-K implies Q4 when issuers only file Q1–Q3 as 10-Qs (e.g. Apple).
+  // Also fills cash-flow gaps on an existing Q4 (FY − 9M YTD).
   const synthesizedQ4 = synthesizeQ4FromAnnual(quarterly, annual);
+  const mergedQ4 = mergeSynthesizedQ4Rows(quarterly, synthesizedQ4);
   const quarterlyWithQ4 =
-    synthesizedQ4.length > 0
-      ? enrichPeriodRows([...quarterly, ...synthesizedQ4], "quarterly", {
+    mergedQ4 !== quarterly
+      ? enrichPeriodRows(mergedQ4, "quarterly", {
           annual,
-          quarterly: [...quarterly, ...synthesizedQ4],
+          quarterly: mergedQ4,
         }).sort(comparePeriodRows)
       : quarterly;
 

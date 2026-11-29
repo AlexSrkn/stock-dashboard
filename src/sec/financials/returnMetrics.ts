@@ -1,7 +1,9 @@
+import { isYtdDurationBucket, type DurationBucket } from "./periodUtils.js";
 import type {
   FinancialMetricKey,
   FinancialPeriodRow,
   MetricSourceRef,
+  MetricValueDetail,
 } from "./types.js";
 
 export type ReturnPeriodBasis = "ttm" | "fy" | "quarter";
@@ -81,6 +83,16 @@ const Q4_FLOW_METRICS: FinancialMetricKey[] = [
   "interest_expense",
 ];
 
+/** Cash-flow totals — usually FY − 9M YTD (Q3), else FY − Q1 − Q2 − Q3. */
+const Q4_CASH_FLOW_METRICS: FinancialMetricKey[] = [
+  "operating_cash_flow",
+  "investing_cash_flow",
+  "financing_cash_flow",
+  "capital_expenditures",
+  "dividends_paid",
+  "share_repurchases",
+];
+
 /** Year-end balance-sheet amounts carry onto synthesized Q4 (same as-of date as FY). */
 const Q4_INSTANT_METRICS: FinancialMetricKey[] = [
   "total_assets",
@@ -97,6 +109,7 @@ const Q4_INSTANT_METRICS: FinancialMetricKey[] = [
   "property_plant_equipment",
   "goodwill",
   "shares_outstanding",
+  "commercial_paper",
 ];
 
 function subtractFlowMetric(
@@ -122,9 +135,95 @@ function subtractFlowMetric(
   );
 }
 
+function cashFlowReportedOrMetric(
+  row: FinancialPeriodRow,
+  key: FinancialMetricKey
+): { value: number; bucket: DurationBucket | null } | null {
+  const detail = row.metricDetails[key];
+  if (
+    detail &&
+    isYtdDurationBucket(detail.durationBucket) &&
+    detail.reportedValue != null &&
+    Number.isFinite(detail.reportedValue)
+  ) {
+    return { value: detail.reportedValue, bucket: detail.durationBucket ?? null };
+  }
+  if (!hasFinite(row.metrics, key)) return null;
+  return {
+    value: row.metrics[key] as number,
+    bucket: (detail?.durationBucket as DurationBucket | null) ?? null,
+  };
+}
+
+/**
+ * Derive Q4 cash-flow as FY − 9M YTD when Q3 is nine-month cumulative (Apple-style),
+ * otherwise FY − Q1 − Q2 − Q3 when all three look like standalone quarters.
+ */
+function subtractCashFlowMetric(
+  key: FinancialMetricKey,
+  fyRow: FinancialPeriodRow,
+  q1: FinancialPeriodRow,
+  q2: FinancialPeriodRow,
+  q3: FinancialPeriodRow
+): number | null {
+  if (!hasFinite(fyRow.metrics, key)) return null;
+  const fyVal = fyRow.metrics[key] as number;
+  const q3cf = cashFlowReportedOrMetric(q3, key);
+  if (q3cf && q3cf.bucket === "nine_m_ytd") {
+    return round2(fyVal - q3cf.value);
+  }
+  const q2cf = cashFlowReportedOrMetric(q2, key);
+  if (q2cf && q2cf.bucket === "h1_ytd" && q3cf && !isYtdDurationBucket(q3cf.bucket)) {
+    return round2(fyVal - q2cf.value - q3cf.value);
+  }
+  const a = cashFlowReportedOrMetric(q1, key);
+  const b = cashFlowReportedOrMetric(q2, key);
+  const c = cashFlowReportedOrMetric(q3, key);
+  if (!a || !b || !c) return null;
+  if (
+    isYtdDurationBucket(a.bucket) ||
+    isYtdDurationBucket(b.bucket) ||
+    isYtdDurationBucket(c.bucket)
+  ) {
+    return null;
+  }
+  return round2(fyVal - a.value - b.value - c.value);
+}
+
+function attachSynthesizedMetric(
+  metrics: Partial<Record<FinancialMetricKey, number>>,
+  metricSources: FinancialPeriodRow["metricSources"],
+  metricDetails: Partial<Record<FinancialMetricKey, MetricValueDetail>>,
+  key: FinancialMetricKey,
+  value: number,
+  fyRow: FinancialPeriodRow,
+  note: string
+): void {
+  metrics[key] = value;
+  const src = fyRow.metricSources[key];
+  metricSources[key] = src
+    ? { ...src, gaapTag: `${src.gaapTag} (${note})` }
+    : {
+        gaapTag: `${key} (${note})`,
+        namespace: "us-gaap",
+        accn: fyRow.accessionNumber,
+        filed: fyRow.filed,
+        form: fyRow.form,
+      };
+  metricDetails[key] = {
+    reportedValue: value,
+    normalizedQuarterValue: value,
+    durationDays: null,
+    durationBucket: "quarter",
+    derivedStandalone: true,
+  };
+}
+
 /**
  * Many issuers file only Q1–Q3 as 10-Q; Q4 is implied by the 10-K.
- * Synthesize Q4 flow metrics = FY − (Q1+Q2+Q3) with FY balance-sheet amounts.
+ * Synthesize Q4 income = FY − (Q1+Q2+Q3), cash flow = FY − 9M YTD (or Q1+Q2+Q3),
+ * with FY balance-sheet amounts. If a Q4 row already exists, still emit metrics
+ * so callers can fill gaps (e.g. cash flow after an EPS-only enrich).
  */
 export function synthesizeQ4FromAnnual(
   quarterly: FinancialPeriodRow[],
@@ -154,29 +253,30 @@ export function synthesizeQ4FromAnnual(
         (hasFinite(r.metrics, "net_income") || hasFinite(r.metrics, "revenue"))
     );
     if (!q1 || !q2 || !q3) continue;
-    // Avoid duplicating an already-present Q4 row for this FY end.
-    if (quarterly.some((r) => r.fy === fy && r.fp === "Q4")) continue;
 
     const metrics: Partial<Record<FinancialMetricKey, number>> = {};
     const metricSources: FinancialPeriodRow["metricSources"] = {};
+    const metricDetails: Partial<Record<FinancialMetricKey, MetricValueDetail>> = {};
 
     for (const key of Q4_FLOW_METRICS) {
       const value = subtractFlowMetric(key, fyRow, q1, q2, q3);
       if (value == null) continue;
-      metrics[key] = value;
-      const src = fyRow.metricSources[key];
-      metricSources[key] = src
-        ? { ...src, gaapTag: `${src.gaapTag} (Q4=FY−Q1−Q2−Q3)` }
-        : {
-            gaapTag: `${key} (Q4=FY−Q1−Q2−Q3)`,
-            namespace: "us-gaap",
-            accn: fyRow.accessionNumber,
-            filed: fyRow.filed,
-            form: fyRow.form,
-          };
+      attachSynthesizedMetric(metrics, metricSources, metricDetails, key, value, fyRow, "Q4=FY−Q1−Q2−Q3");
     }
 
-    if (metrics.net_income == null && metrics.revenue == null) continue;
+    for (const key of Q4_CASH_FLOW_METRICS) {
+      const value = subtractCashFlowMetric(key, fyRow, q1, q2, q3);
+      if (value == null) continue;
+      attachSynthesizedMetric(metrics, metricSources, metricDetails, key, value, fyRow, "Q4=FY−YTD");
+    }
+
+    if (
+      metrics.net_income == null &&
+      metrics.revenue == null &&
+      metrics.operating_cash_flow == null
+    ) {
+      continue;
+    }
 
     for (const key of Q4_INSTANT_METRICS) {
       if (!hasFinite(fyRow.metrics, key)) continue;
@@ -192,7 +292,7 @@ export function synthesizeQ4FromAnnual(
       fy,
       accessionNumber: fyRow.accessionNumber,
       metrics,
-      metricDetails: {},
+      metricDetails,
       metricSources,
       derived: {},
       inclusionReason: "synthesized Q4 from annual FY minus Q1–Q3",
@@ -201,11 +301,51 @@ export function synthesizeQ4FromAnnual(
   return out;
 }
 
+/** Insert synthesized Q4 rows, or fill missing metrics on an existing Q4. */
+export function mergeSynthesizedQ4Rows(
+  quarterly: FinancialPeriodRow[],
+  synthesized: FinancialPeriodRow[]
+): FinancialPeriodRow[] {
+  if (!synthesized.length) return quarterly;
+  const out = [...quarterly];
+  for (const syn of synthesized) {
+    const idx = out.findIndex((r) => r.fy === syn.fy && r.fp === "Q4");
+    if (idx < 0) {
+      out.push(syn);
+      continue;
+    }
+    const existing = out[idx]!;
+    const metrics = { ...existing.metrics };
+    const metricSources = { ...existing.metricSources };
+    const metricDetails = { ...existing.metricDetails };
+    for (const [rawKey, value] of Object.entries(syn.metrics)) {
+      const key = rawKey as FinancialMetricKey;
+      if (value == null || !Number.isFinite(value)) continue;
+      if (metrics[key] != null) continue;
+      metrics[key] = value;
+      metricSources[key] = syn.metricSources[key];
+      if (syn.metricDetails[key]) metricDetails[key] = syn.metricDetails[key];
+    }
+    out[idx] = {
+      ...existing,
+      metrics,
+      metricSources,
+      metricDetails,
+      inclusionReason: existing.inclusionReason?.includes("synthesized Q4")
+        ? existing.inclusionReason
+        : `${existing.inclusionReason || "Q4"}; + synthesized cash flow/income gaps`,
+    };
+  }
+  return out;
+}
+
 export function buildQuarterSeriesForReturns(
   quarterly: FinancialPeriodRow[],
   annual: FinancialPeriodRow[]
 ): FinancialPeriodRow[] {
-  return chronologicalQuarterRows([...quarterly, ...synthesizeQ4FromAnnual(quarterly, annual)]);
+  return chronologicalQuarterRows(
+    mergeSynthesizedQ4Rows(quarterly, synthesizeQ4FromAnnual(quarterly, annual))
+  );
 }
 
 function daysBetween(a: string, b: string): number {
