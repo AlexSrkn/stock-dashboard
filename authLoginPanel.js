@@ -47,6 +47,12 @@ function applyAuthPayload(data) {
     // Fallback only when older responses omit `premium`.
     currentPremium = currentUser?.plan === "premium";
   }
+  syncPremiumAccessClass();
+}
+
+/** Hide nav Premium badges when the session already has Premium access. */
+function syncPremiumAccessClass() {
+  document.body.classList.toggle("has-premium-access", getServerPremiumAccess());
 }
 
 async function authFetch(path, options = {}) {
@@ -350,6 +356,7 @@ export async function refreshAuthSession() {
   } catch {
     currentUser = null;
     currentPremium = false;
+    syncPremiumAccessClass();
   }
   renderTopbarUser();
   return currentUser;
@@ -386,6 +393,7 @@ export function setupAuthLoginPanel() {
     }
     currentUser = null;
     currentPremium = false;
+    syncPremiumAccessClass();
     renderTopbarUser();
     if (userPanel) {
       userPanel.hidden = true;

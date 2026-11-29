@@ -357,6 +357,11 @@ body {
   line-height: 1;
 }
 
+/* Premium members already have access — don't label every nav item as upsell. */
+body.has-premium-access .premium-tag {
+  display: none;
+}
+
 .premium-tag__crown {
   display: block;
   flex-shrink: 0;
