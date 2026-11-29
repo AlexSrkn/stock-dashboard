@@ -358,8 +358,9 @@ body {
 }
 
 /* Premium members already have access — don't label every nav item as upsell. */
-body.has-premium-access .premium-tag {
-  display: none;
+body.has-premium-access .premium-tag,
+body.has-premium-access .workspace-nav__subsection .premium-tag {
+  display: none !important;
 }
 
 .premium-tag__crown {

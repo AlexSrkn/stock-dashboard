@@ -129,6 +129,24 @@ export async function loadStoredFundamentalsFreshness(
   return out;
 }
 
+/**
+ * Tickers with a quarterly Q4 row that still lacks diluted EPS — need a re-ingest
+ * so 10-K / earnings 8-K enrichment can fill per-share fields.
+ */
+export async function loadTickersNeedingQ4PerShareBackfill(
+  pool: pg.Pool = getPool()
+): Promise<Set<string>> {
+  const res = await pool.query<{ ticker: string }>(
+    `SELECT DISTINCT UPPER(BTRIM(ticker)) AS ticker
+     FROM sec_financial_period
+     WHERE statement_scope = 'quarterly'
+       AND fiscal_period = 'Q4'
+       AND ticker IS NOT NULL AND BTRIM(ticker) <> ''
+       AND (metrics->>'eps_diluted' IS NULL OR BTRIM(metrics->>'eps_diluted') = '')`
+  );
+  return new Set(res.rows.map((r) => r.ticker));
+}
+
 export function resolveFundamentalsIngestMode(
   options: Pick<FundamentalsBulkIngestOptions, "force" | "skipExisting" | "mode">
 ): FundamentalsIngestMode {
@@ -171,6 +189,8 @@ export async function ingestFundamentalsForTickers(
     mode === "skip-existing" ? await loadTickersWithStoredFundamentals() : new Set<string>();
   const storedFreshness =
     mode === "incremental" ? await loadStoredFundamentalsFreshness() : new Map();
+  const q4EpsBackfill =
+    mode === "incremental" ? await loadTickersNeedingQ4PerShareBackfill() : new Set<string>();
 
   const result: FundamentalsBulkIngestResult = {
     attempted: 0,
@@ -199,11 +219,12 @@ export async function ingestFundamentalsForTickers(
 
     if (mode === "incremental") {
       const stored = storedFreshness.get(ticker);
+      const needsQ4EpsBackfill = q4EpsBackfill.has(ticker);
       try {
         await secThrottle();
         const submissions = await downloadSecSubmissionsByTicker({ ticker });
         const sec = latestFinancialFilingMarkers(submissions);
-        if (!needsFundamentalsRefresh(stored, sec)) {
+        if (!needsFundamentalsRefresh(stored, sec) && !needsQ4EpsBackfill) {
           result.skipped++;
           options.onProgress?.({
             index: i + 1,

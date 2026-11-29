@@ -2,7 +2,7 @@
  * Premium gate modal — shown when a free (or logged-out) user tries to open a Premium section.
  */
 
-import { getCurrentAuthUser, getServerPremiumAccess } from "./authLoginPanel.js?v=admin-users-1";
+import { getCurrentAuthUser, getServerPremiumAccess } from "./authLoginPanel.js?v=hide-premium-tags-q4-1";
 
 /** Subsection / route keys that require Premium. */
 export const PREMIUM_SECTIONS = new Set([

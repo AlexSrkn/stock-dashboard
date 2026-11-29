@@ -2,8 +2,10 @@ import { enrichPeriodRows } from "../derivedMetrics.js";
 import {
   classifyDuration,
   durationDays,
+  is10KForm,
   is10QForm,
   normalizeFiscalPeriod,
+  type NormalizedFiscalPeriod,
 } from "../periodUtils.js";
 import type { FinancialPeriodRow, SecFinancialFilingRow } from "../types.js";
 import {
@@ -19,11 +21,13 @@ import {
 } from "./findFinancialExhibit.js";
 import { mapFactsToMetrics, parseXbrlDocument } from "./parseXbrlDocument.js";
 
+export type FilingXbrlSource = "6k-xbrl" | "10q-xbrl" | "10k-xbrl";
+
 export interface FilingXbrlExtractionResult {
   filing: SecFinancialFilingRow;
   documentName: string;
   row: FinancialPeriodRow;
-  source: "6k-xbrl" | "10q-xbrl";
+  source: FilingXbrlSource;
 }
 
 /** @deprecated Use FilingXbrlExtractionResult */
@@ -34,9 +38,33 @@ function inferFiscalYear(end: string): number | null {
   return Number.isFinite(y) ? y : null;
 }
 
-function xbrlSourceLabel(form: string | null | undefined): "6k-xbrl" | "10q-xbrl" {
+function xbrlSourceLabel(form: string | null | undefined): FilingXbrlSource {
   const f = String(form || "").toUpperCase();
-  return f.startsWith("10-Q") ? "10q-xbrl" : "6k-xbrl";
+  if (f.startsWith("10-K") || f.startsWith("20-F") || f.startsWith("40-F")) return "10k-xbrl";
+  if (f.startsWith("10-Q")) return "10q-xbrl";
+  return "6k-xbrl";
+}
+
+function resolveFpForFilingContext(
+  filing: SecFinancialFilingRow,
+  contextStart: string | null,
+  end: string
+): NormalizedFiscalPeriod | null {
+  // 10-K "three months ended" at fiscal year-end is Q4 (Company Facts often omits it).
+  if (is10KForm(filing.form) && contextStart) {
+    const bucket = classifyDuration(durationDays({ start: contextStart, end, val: 0 }));
+    return bucket === "quarter" ? "Q4" : null;
+  }
+  const obsLike = {
+    form: filing.form,
+    fp: contextStart ? "Q2" : "FY",
+    fy: inferFiscalYear(end),
+    end,
+    start: contextStart,
+    filed: filing.filingDate?.slice(0, 10) ?? null,
+    accn: filing.accessionNumber,
+  };
+  return normalizeFiscalPeriod(obsLike as never, contextStart ? "quarterly" : "annual");
 }
 
 function buildRowFromMetrics(
@@ -49,16 +77,7 @@ function buildRowFromMetrics(
   const end = contextEnd.slice(0, 10);
   const filed = filing.filingDate?.slice(0, 10) ?? null;
   const source = xbrlSourceLabel(filing.form);
-  const obsLike = {
-    form: filing.form,
-    fp: contextStart ? "Q2" : "FY",
-    fy: inferFiscalYear(end),
-    end,
-    start: contextStart,
-    filed,
-    accn: filing.accessionNumber,
-  };
-  const fp = normalizeFiscalPeriod(obsLike as never, contextStart ? "quarterly" : "annual");
+  const fp = resolveFpForFilingContext(filing, contextStart, end);
   if (!fp) return null;
 
   const metricValues: FinancialPeriodRow["metrics"] = {};
@@ -76,6 +95,9 @@ function buildRowFromMetrics(
   }
   if (!Object.keys(metricValues).length) return null;
 
+  const reasonLabel =
+    source === "10k-xbrl" ? "10-K" : source === "10q-xbrl" ? "10-Q" : "6-K";
+
   return {
     end,
     filed,
@@ -87,7 +109,7 @@ function buildRowFromMetrics(
     metricDetails: {},
     metricSources,
     derived: {},
-    inclusionReason: `${source === "10q-xbrl" ? "10-Q" : "6-K"} XBRL (${documentName})`,
+    inclusionReason: `${reasonLabel} XBRL (${documentName})`,
   };
 }
 
@@ -196,13 +218,13 @@ export interface ExtractFilingFinancialOptions {
   preferredPeriodEnd?: string | null;
 }
 
-/** Extract one interim period from a 10-Q / 6-K filing's XBRL (instance or exhibit). */
+/** Extract one period from a 10-Q / 6-K / 10-K filing's XBRL (instance or exhibit). */
 export async function extractFilingFinancialPeriod(
   filerCik: number | string,
   filing: SecFinancialFilingRow,
   options: ExtractFilingFinancialOptions = {}
 ): Promise<FilingXbrlExtractionResult | null> {
-  if (!is10QForm(filing.form)) return null;
+  if (!is10QForm(filing.form) && !is10KForm(filing.form)) return null;
 
   const ref: EdgarFilingRef = { filerCik, accessionNumber: filing.accessionNumber };
   const index = await fetchEdgarFilingIndex(ref);

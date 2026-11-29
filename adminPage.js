@@ -5,7 +5,7 @@
 import {
   getCurrentAuthUser,
   refreshAuthSession,
-} from "./authLoginPanel.js?v=admin-users-1";
+} from "./authLoginPanel.js?v=hide-premium-tags-q4-1";
 
 function setNote(text, kind = "") {
   const note = document.getElementById("admin-page-note");

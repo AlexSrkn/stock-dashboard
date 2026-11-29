@@ -23,6 +23,10 @@ import {
   rankTenQFilingsForSupplement,
   shouldSupplementFromTenQ,
 } from "./tenQSupplement.js";
+import {
+  enrichQuarterlyQ4FromTenK,
+  shouldEnrichQ4FromTenK,
+} from "./tenKQ4Supplement.js";
 import type { FilingsFundamentalsResponse } from "./types.js";
 
 export interface GetFilingsFundamentalsOptions {
@@ -159,7 +163,22 @@ export async function getFilingsFundamentals(
 
   const annualLimit = options.annualPeriodLimit ?? 5;
   const quarterlyLimit = options.quarterlyPeriodLimit ?? 8;
-  const rebuilt = buildFinancialsFromPeriods(extracted.annual, quarterlyRows);
+  let rebuilt = buildFinancialsFromPeriods(extracted.annual, quarterlyRows);
+  // Company Facts often omits Q4 EPS/shares; pull "three months ended" from the 10-K XBRL.
+  if (shouldEnrichQ4FromTenK(rebuilt.quarterly, filings["10-K"], filings["8-K"])) {
+    await secThrottle();
+    const enrichedQuarterly = await enrichQuarterlyQ4FromTenK(
+      filingsCik,
+      filings["10-K"],
+      rebuilt.quarterly,
+      {
+        maxFilings: 2,
+        annualRows: extracted.annual,
+        eightKFilings: filings["8-K"],
+      }
+    );
+    rebuilt = buildFinancialsFromPeriods(extracted.annual, enrichedQuarterly);
+  }
   const annual = rebuilt.annual.slice(0, annualLimit);
   const quarterly = rebuilt.quarterly.slice(0, quarterlyLimit);
   const earningsReleases = parse8kEarningsReleases(companyFacts, filings["8-K"]);
