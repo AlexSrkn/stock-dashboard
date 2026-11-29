@@ -278,3 +278,126 @@ test("extractFinancials labels ROE/ROA as TTM when history exists", () => {
   // TTM NI = Q4'25(25)+Q1(30)+Q2(28)+Q3(30) = 113; avg eq (90+107.52)/2
   assert.equal(latest.derived.roe, 114.4);
 });
+
+test("buildFinancialsFromPeriods surfaces synthesized Q4 from 10-K as latest quarter", () => {
+  // Apple-style: Q1–Q3 via 10-Q, FY via 10-K; no explicit Q4 XBRL quarter.
+  const q = (end: string, start: string, fp: string, fy: number, rev: number, ni: number, oi: number) =>
+    duration(end, start, rev, fp, fy, `${fy}-${fp}`).end && {
+      end,
+      start,
+      rev,
+      ni,
+      oi,
+      fp,
+      fy,
+      eq: 100e9 + fy,
+      assets: 300e9 + fy,
+    };
+
+  const periods = [
+    q("2025-12-27", "2025-09-28", "Q1", 2026, 90e9, 30e9, 35e9),
+    q("2026-03-28", "2025-12-28", "Q2", 2026, 100e9, 28e9, 33e9),
+    q("2026-06-27", "2026-03-29", "Q3", 2026, 110e9, 30e9, 36e9),
+  ].filter(Boolean) as Array<{
+    end: string;
+    start: string;
+    rev: number;
+    ni: number;
+    oi: number;
+    fp: string;
+    fy: number;
+    eq: number;
+    assets: number;
+  }>;
+
+  const revenues: ReturnType<typeof duration>[] = [];
+  const nis: ReturnType<typeof duration>[] = [];
+  const ois: ReturnType<typeof duration>[] = [];
+  const equity: ReturnType<typeof instant>[] = [];
+  const assets: ReturnType<typeof instant>[] = [];
+  for (const p of periods) {
+    const accn = `${p.fy}-${p.fp}`;
+    revenues.push(duration(p.end, p.start, p.rev, p.fp, p.fy, accn));
+    nis.push(duration(p.end, p.start, p.ni, p.fp, p.fy, accn));
+    ois.push(duration(p.end, p.start, p.oi, p.fp, p.fy, accn));
+    equity.push(instant(p.end, p.eq, p.fp, p.fy, accn));
+    assets.push(instant(p.end, p.assets, p.fp, p.fy, accn));
+  }
+
+  const fyRev = 90e9 + 100e9 + 110e9 + 114e9;
+  const fyNi = 30e9 + 28e9 + 30e9 + 31e9;
+  const fyOi = 35e9 + 33e9 + 36e9 + 40e9;
+  revenues.push({
+    end: "2026-09-26",
+    start: "2025-09-28",
+    val: fyRev,
+    fy: 2026,
+    fp: "FY",
+    form: "10-K",
+    filed: "2026-11-03",
+    accn: "fy-2026",
+  });
+  nis.push({
+    end: "2026-09-26",
+    start: "2025-09-28",
+    val: fyNi,
+    fy: 2026,
+    fp: "FY",
+    form: "10-K",
+    filed: "2026-11-03",
+    accn: "fy-2026",
+  });
+  ois.push({
+    end: "2026-09-26",
+    start: "2025-09-28",
+    val: fyOi,
+    fy: 2026,
+    fp: "FY",
+    form: "10-K",
+    filed: "2026-11-03",
+    accn: "fy-2026",
+  });
+  equity.push({
+    end: "2026-09-26",
+    val: 112e9,
+    fy: 2026,
+    fp: "FY",
+    form: "10-K",
+    filed: "2026-11-03",
+    accn: "fy-2026",
+  });
+  assets.push({
+    end: "2026-09-26",
+    val: 404e9,
+    fy: 2026,
+    fp: "FY",
+    form: "10-K",
+    filed: "2026-11-03",
+    accn: "fy-2026",
+  });
+
+  const facts: SecCompanyFacts = {
+    cik: "0000320193",
+    facts: {
+      "us-gaap": {
+        Revenues: { units: { USD: revenues } },
+        NetIncomeLoss: { units: { USD: nis } },
+        OperatingIncomeLoss: { units: { USD: ois } },
+        StockholdersEquity: { units: { USD: equity } },
+        Assets: { units: { USD: assets } },
+      },
+    },
+  };
+
+  const { quarterly } = extractFinancialsFromCompanyFacts(facts);
+  const q4 = quarterly.find((r) => r.fy === 2026 && r.fp === "Q4");
+  assert.ok(q4, "expected synthesized Q4 FY2026");
+  assert.equal(q4.end, "2026-09-26");
+  assert.equal(q4.metrics.revenue, 114e9);
+  assert.equal(q4.metrics.net_income, 31e9);
+  assert.equal(q4.metrics.operating_income, 40e9);
+  assert.equal(q4.metrics.total_assets, 404e9);
+  assert.match(String(q4.inclusionReason || ""), /synthesized Q4/i);
+  assert.equal(quarterly[0]?.fp, "Q4");
+  assert.equal(quarterly[0]?.end, "2026-09-26");
+});

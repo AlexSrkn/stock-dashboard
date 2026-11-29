@@ -12,6 +12,7 @@ import {
   INSTANT_PRIMARY_METRICS,
   periodCanonicalKey,
 } from "./periodRows.js";
+import { synthesizeQ4FromAnnual } from "./returnMetrics.js";
 import {
   classifyDuration,
   durationBucketLabel,
@@ -817,20 +818,30 @@ export function buildFinancialsFromPeriods(
     cashFlow: StatementBundle;
   };
 } {
+  // 10-K implies Q4 when issuers only file Q1–Q3 as 10-Qs (e.g. Apple).
+  const synthesizedQ4 = synthesizeQ4FromAnnual(quarterly, annual);
+  const quarterlyWithQ4 =
+    synthesizedQ4.length > 0
+      ? enrichPeriodRows([...quarterly, ...synthesizedQ4], "quarterly", {
+          annual,
+          quarterly: [...quarterly, ...synthesizedQ4],
+        }).sort(comparePeriodRows)
+      : quarterly;
+
   const latestRow =
-    pickLatestRowForStatement(annual, quarterly, "income") ??
-    pickLatestRowForStatement(annual, quarterly, "balance") ??
-    quarterly[0] ??
+    pickLatestRowForStatement(annual, quarterlyWithQ4, "income") ??
+    pickLatestRowForStatement(annual, quarterlyWithQ4, "balance") ??
+    quarterlyWithQ4[0] ??
     annual[0];
   const latest = latestRow ? buildLatestFromRows([latestRow]) : {};
   return {
     latest,
     annual,
-    quarterly,
+    quarterly: quarterlyWithQ4,
     statements: {
-      incomeStatement: buildStatementBundle(annual, quarterly, "income"),
-      balanceSheet: buildStatementBundle(annual, quarterly, "balance"),
-      cashFlow: buildStatementBundle(annual, quarterly, "cashflow"),
+      incomeStatement: buildStatementBundle(annual, quarterlyWithQ4, "income"),
+      balanceSheet: buildStatementBundle(annual, quarterlyWithQ4, "balance"),
+      cashFlow: buildStatementBundle(annual, quarterlyWithQ4, "cashflow"),
     },
   };
 }

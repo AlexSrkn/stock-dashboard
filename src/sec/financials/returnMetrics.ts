@@ -69,9 +69,62 @@ export function chronologicalQuarterRows(rows: FinancialPeriodRow[]): FinancialP
     });
 }
 
+/** Income-statement totals that can be recovered as FY − Q1 − Q2 − Q3. */
+const Q4_FLOW_METRICS: FinancialMetricKey[] = [
+  "revenue",
+  "gross_profit",
+  "operating_income",
+  "net_income",
+  "research_and_development_expense",
+  "selling_general_administrative_expense",
+  "income_tax_expense",
+  "interest_expense",
+];
+
+/** Year-end balance-sheet amounts carry onto synthesized Q4 (same as-of date as FY). */
+const Q4_INSTANT_METRICS: FinancialMetricKey[] = [
+  "total_assets",
+  "total_liabilities",
+  "shareholder_equity",
+  "cash_and_equivalents",
+  "current_assets",
+  "current_liabilities",
+  "long_term_debt",
+  "current_debt",
+  "debt",
+  "inventory",
+  "accounts_receivable",
+  "property_plant_equipment",
+  "goodwill",
+  "shares_outstanding",
+];
+
+function subtractFlowMetric(
+  key: FinancialMetricKey,
+  fyRow: FinancialPeriodRow,
+  q1: FinancialPeriodRow,
+  q2: FinancialPeriodRow,
+  q3: FinancialPeriodRow
+): number | null {
+  if (
+    !hasFinite(fyRow.metrics, key) ||
+    !hasFinite(q1.metrics, key) ||
+    !hasFinite(q2.metrics, key) ||
+    !hasFinite(q3.metrics, key)
+  ) {
+    return null;
+  }
+  return round2(
+    (fyRow.metrics[key] as number) -
+      (q1.metrics[key] as number) -
+      (q2.metrics[key] as number) -
+      (q3.metrics[key] as number)
+  );
+}
+
 /**
  * Many issuers file only Q1–Q3 as 10-Q; Q4 is implied by the 10-K.
- * Synthesize Q4 NI = FY NI − (Q1+Q2+Q3) with FY balance-sheet amounts.
+ * Synthesize Q4 flow metrics = FY − (Q1+Q2+Q3) with FY balance-sheet amounts.
  */
 export function synthesizeQ4FromAnnual(
   quarterly: FinancialPeriodRow[],
@@ -79,33 +132,57 @@ export function synthesizeQ4FromAnnual(
 ): FinancialPeriodRow[] {
   const out: FinancialPeriodRow[] = [];
   for (const fyRow of annual) {
-    if (fyRow.fp !== "FY" || fyRow.fy == null || !hasFinite(fyRow.metrics, "net_income")) continue;
+    if (fyRow.fp !== "FY" || fyRow.fy == null || !fyRow.end) continue;
+    if (!hasFinite(fyRow.metrics, "net_income") && !hasFinite(fyRow.metrics, "revenue")) continue;
     const fy = fyRow.fy;
-    const q1 = quarterly.find((r) => r.fy === fy && r.fp === "Q1" && hasFinite(r.metrics, "net_income"));
-    const q2 = quarterly.find((r) => r.fy === fy && r.fp === "Q2" && hasFinite(r.metrics, "net_income"));
-    const q3 = quarterly.find((r) => r.fy === fy && r.fp === "Q3" && hasFinite(r.metrics, "net_income"));
-    if (!q1 || !q2 || !q3 || !fyRow.end) continue;
+    const q1 = quarterly.find(
+      (r) =>
+        r.fy === fy &&
+        r.fp === "Q1" &&
+        (hasFinite(r.metrics, "net_income") || hasFinite(r.metrics, "revenue"))
+    );
+    const q2 = quarterly.find(
+      (r) =>
+        r.fy === fy &&
+        r.fp === "Q2" &&
+        (hasFinite(r.metrics, "net_income") || hasFinite(r.metrics, "revenue"))
+    );
+    const q3 = quarterly.find(
+      (r) =>
+        r.fy === fy &&
+        r.fp === "Q3" &&
+        (hasFinite(r.metrics, "net_income") || hasFinite(r.metrics, "revenue"))
+    );
+    if (!q1 || !q2 || !q3) continue;
     // Avoid duplicating an already-present Q4 row for this FY end.
     if (quarterly.some((r) => r.fy === fy && r.fp === "Q4")) continue;
 
-    const q4Ni = round2(
-      (fyRow.metrics.net_income as number) -
-        (q1.metrics.net_income as number) -
-        (q2.metrics.net_income as number) -
-        (q3.metrics.net_income as number)
-    );
-    const q4Rev =
-      hasFinite(fyRow.metrics, "revenue") &&
-      hasFinite(q1.metrics, "revenue") &&
-      hasFinite(q2.metrics, "revenue") &&
-      hasFinite(q3.metrics, "revenue")
-        ? round2(
-            (fyRow.metrics.revenue as number) -
-              (q1.metrics.revenue as number) -
-              (q2.metrics.revenue as number) -
-              (q3.metrics.revenue as number)
-          )
-        : null;
+    const metrics: Partial<Record<FinancialMetricKey, number>> = {};
+    const metricSources: FinancialPeriodRow["metricSources"] = {};
+
+    for (const key of Q4_FLOW_METRICS) {
+      const value = subtractFlowMetric(key, fyRow, q1, q2, q3);
+      if (value == null) continue;
+      metrics[key] = value;
+      const src = fyRow.metricSources[key];
+      metricSources[key] = src
+        ? { ...src, gaapTag: `${src.gaapTag} (Q4=FY−Q1−Q2−Q3)` }
+        : {
+            gaapTag: `${key} (Q4=FY−Q1−Q2−Q3)`,
+            namespace: "us-gaap",
+            accn: fyRow.accessionNumber,
+            filed: fyRow.filed,
+            form: fyRow.form,
+          };
+    }
+
+    if (metrics.net_income == null && metrics.revenue == null) continue;
+
+    for (const key of Q4_INSTANT_METRICS) {
+      if (!hasFinite(fyRow.metrics, key)) continue;
+      metrics[key] = fyRow.metrics[key] as number;
+      metricSources[key] = fyRow.metricSources[key];
+    }
 
     out.push({
       end: fyRow.end,
@@ -114,27 +191,9 @@ export function synthesizeQ4FromAnnual(
       fp: "Q4",
       fy,
       accessionNumber: fyRow.accessionNumber,
-      metrics: {
-        net_income: q4Ni,
-        revenue: q4Rev ?? undefined,
-        shareholder_equity: fyRow.metrics.shareholder_equity,
-        total_assets: fyRow.metrics.total_assets,
-      },
+      metrics,
       metricDetails: {},
-      metricSources: {
-        net_income: fyRow.metricSources.net_income
-          ? { ...fyRow.metricSources.net_income, gaapTag: `${fyRow.metricSources.net_income.gaapTag} (Q4=FY−Q1−Q2−Q3)` }
-          : {
-              gaapTag: "NetIncomeLoss (Q4=FY−Q1−Q2−Q3)",
-              namespace: "us-gaap",
-              accn: fyRow.accessionNumber,
-              filed: fyRow.filed,
-              form: fyRow.form,
-            },
-        shareholder_equity: fyRow.metricSources.shareholder_equity,
-        total_assets: fyRow.metricSources.total_assets,
-        revenue: fyRow.metricSources.revenue,
-      },
+      metricSources,
       derived: {},
       inclusionReason: "synthesized Q4 from annual FY minus Q1–Q3",
     });
