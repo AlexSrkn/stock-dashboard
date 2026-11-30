@@ -7,8 +7,9 @@
 #   bash scripts/cron/install-fundamentals-scrape-cron.sh --window q2-10q-2026
 #   bash scripts/cron/install-fundamentals-scrape-cron.sh --daily
 #
-# Default window q2-10q-2026: every night at 04:00 Europe/Berlin from 30 Sep through 9 Nov
-# (Q2 10-Q filing season). Outside that range, no cron entries fire.
+# Default: nightly (--daily) at 04:00 Europe/Berlin over the full `stocks` table
+# universe in incremental mode (submissions check; full ingest only when SEC has a
+# newer 10-K/10-Q/20-F/6-K). Seasonal window q2-10q-2026 remains available.
 #
 # Preserves other crontab entries (daily-scrape, 13f-scrape, …).
 set -euo pipefail
@@ -19,7 +20,7 @@ BOOT_LOG="$ROOT/data/logs/cron-fundamentals-scrape.log"
 MARKER="# InvestAtlant fundamentals-scrape"
 TIME="04:00"
 TZ_NAME="Europe/Berlin"
-WINDOW="q2-10q-2026"
+WINDOW="daily"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in

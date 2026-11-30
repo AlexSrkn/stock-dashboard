@@ -16,9 +16,14 @@ import {
   shouldSupplementFromSixK,
 } from "./foreignFiler.js";
 import {
+  supplementAnnualFromLatestAnnualFiling,
   supplementQuarterlyFromLatestSixK,
   supplementQuarterlyFromLatestTenQ,
 } from "./sixK/extractSixKFinancials.js";
+import {
+  rankAnnualFilingsForSupplement,
+  shouldSupplementFromAnnualFiling,
+} from "./annualFilingSupplement.js";
 import {
   rankTenQFilingsForSupplement,
   shouldSupplementFromTenQ,
@@ -138,7 +143,18 @@ export async function getFilingsFundamentals(
     currentLimit: options.currentFilingLimit,
   });
 
+  let annualRows = extracted.annual;
   let quarterlyRows = extracted.quarterly;
+  // Foreign 20-F (and lagging 10-K): parse annual XBRL when Company Facts is behind.
+  if (shouldSupplementFromAnnualFiling(annualRows, filings["10-K"])) {
+    await secThrottle();
+    annualRows = await supplementAnnualFromLatestAnnualFiling(
+      filingsCik,
+      rankAnnualFilingsForSupplement(filings["10-K"]),
+      annualRows,
+      { maxFilings: 2 }
+    );
+  }
   const sixKFilings = filings["10-Q"].filter((row) =>
     String(row.form || "").toUpperCase().includes("6-K")
   );
@@ -147,7 +163,7 @@ export async function getFilingsFundamentals(
       filingsCik,
       rankFinancialSixKFilings(sixKFilings),
       quarterlyRows,
-      { maxFilings: 3, annualRows: extracted.annual }
+      { maxFilings: 3, annualRows }
     );
   }
   // Domestic issuers: when Company Facts lag a filed 10-Q (e.g. POOL Q2 2026),
@@ -157,13 +173,13 @@ export async function getFilingsFundamentals(
       filingsCik,
       rankTenQFilingsForSupplement(filings["10-Q"]),
       quarterlyRows,
-      { maxFilings: 2, annualRows: extracted.annual }
+      { maxFilings: 2, annualRows }
     );
   }
 
   const annualLimit = options.annualPeriodLimit ?? 5;
   const quarterlyLimit = options.quarterlyPeriodLimit ?? 8;
-  let rebuilt = buildFinancialsFromPeriods(extracted.annual, quarterlyRows);
+  let rebuilt = buildFinancialsFromPeriods(annualRows, quarterlyRows);
   // Company Facts often omits Q4 EPS/shares; pull "three months ended" from the 10-K XBRL.
   if (shouldEnrichQ4FromTenK(rebuilt.quarterly, filings["10-K"], filings["8-K"])) {
     await secThrottle();
@@ -173,11 +189,11 @@ export async function getFilingsFundamentals(
       rebuilt.quarterly,
       {
         maxFilings: 2,
-        annualRows: extracted.annual,
+        annualRows,
         eightKFilings: filings["8-K"],
       }
     );
-    rebuilt = buildFinancialsFromPeriods(extracted.annual, enrichedQuarterly);
+    rebuilt = buildFinancialsFromPeriods(annualRows, enrichedQuarterly);
   }
   const annual = rebuilt.annual.slice(0, annualLimit);
   const quarterly = rebuilt.quarterly.slice(0, quarterlyLimit);
@@ -203,7 +219,9 @@ export async function getFilingsFundamentals(
 
   const derived = pickDerivedLatest(annual, quarterly);
   const supplemented =
+    annualRows !== extracted.annual ||
     quarterlyRows !== extracted.quarterly ||
+    annual[0]?.end !== extracted.annual[0]?.end ||
     quarterly[0]?.end !== extracted.quarterly[0]?.end;
 
   const response: FilingsFundamentalsResponse = {

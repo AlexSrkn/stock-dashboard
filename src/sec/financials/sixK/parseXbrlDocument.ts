@@ -13,6 +13,7 @@ export interface XbrlFact {
   namespace: string;
   localName: string;
   contextRef: string;
+  unitRef: string | null;
   scale: number;
   value: number;
   sign: number;
@@ -77,6 +78,7 @@ function parseInlineFacts(html: string): XbrlFact[] {
       ? (name.split(":") as [string, string])
       : ["", name];
     const scale = Number(attr(tag, "scale") ?? "0");
+    const unitRef = attr(tag, "unitRef");
     const sign = /sign\s*=\s*["']-["']/i.test(tag) ? -1 : 1;
     const inner = tag.match(/>([^<]*)</)?.[1] ?? "";
     const value = parseNumeric(inner, Number.isFinite(scale) ? scale : 0, sign);
@@ -86,6 +88,7 @@ function parseInlineFacts(html: string): XbrlFact[] {
       namespace,
       localName,
       contextRef,
+      unitRef,
       scale: Number.isFinite(scale) ? scale : 0,
       value,
       sign,
@@ -106,6 +109,7 @@ function parseStandaloneFacts(xml: string): XbrlFact[] {
     const contextRef = match[4];
     const rawValue = match[5];
     const scale = Number(attrs.match(/\bscale="([^"]+)"/i)?.[1] ?? "0");
+    const unitRef = attrs.match(/\bunitRef="([^"]+)"/i)?.[1] ?? null;
     const sign = /sign="-"|contextRef="[^"]*-"/i.test(attrs) ? -1 : 1;
     const value = parseNumeric(rawValue, Number.isFinite(scale) ? scale : 0, sign);
     if (value == null) continue;
@@ -114,12 +118,30 @@ function parseStandaloneFacts(xml: string): XbrlFact[] {
       namespace,
       localName,
       contextRef,
+      unitRef,
       scale: Number.isFinite(scale) ? scale : 0,
       value,
       sign,
     });
   }
   return facts;
+}
+
+/** Prefer USD (and shares/pure) so 20-F local-currency columns don't beat Company Facts USD. */
+export function unitPreferenceRank(
+  unitRef: string | null | undefined,
+  preferredUnit = "USD"
+): number {
+  const u = String(unitRef || "").trim().toLowerCase();
+  const pref = String(preferredUnit || "USD").trim().toLowerCase();
+  if (!u) return 1;
+  if (u === "shares" || u === "number" || u === "pure") return 2;
+  if (pref === "usd" || pref === "shares") {
+    if (u === "usd" || u === "usdpershare" || u.includes("usd")) return 3;
+    return 0;
+  }
+  if (u === pref || u.includes(pref)) return 3;
+  return 0;
 }
 
 /** Parse inline or standalone XBRL from a 6-K document. */
@@ -131,30 +153,68 @@ export function parseXbrlDocument(content: string): ParsedXbrlDocument {
   return { contexts, facts };
 }
 
-/** Map XBRL facts to metric keys per context. */
+export type MappedXbrlMetric = {
+  value: number;
+  tag: string;
+  contextRef: string;
+  unitRef: string | null;
+  tagIndex: number;
+};
+
+/** Map XBRL facts to metric keys per context (prefer USD over local currency). */
 export function mapFactsToMetrics(
   parsed: ParsedXbrlDocument
-): Map<
-  string,
-  Partial<Record<FinancialMetricKey, { value: number; tag: string; contextRef: string }>>
-> {
-  const byContext = new Map<
-    string,
-    Partial<Record<FinancialMetricKey, { value: number; tag: string; contextRef: string }>>
-  >();
+): Map<string, Partial<Record<FinancialMetricKey, MappedXbrlMetric>>> {
+  const byContext = new Map<string, Partial<Record<FinancialMetricKey, MappedXbrlMetric>>>();
 
   for (const fact of parsed.facts) {
     for (const def of FINANCIAL_METRIC_DEFINITIONS) {
-      const hit = def.tags.find(
+      const tagIndex = def.tags.findIndex(
         (tag) => tag === fact.localName || fact.tag.endsWith(`:${tag}`) || fact.tag === tag
       );
-      if (!hit) continue;
+      if (tagIndex < 0) continue;
+      const hit = def.tags[tagIndex]!;
       const bucket = byContext.get(fact.contextRef) ?? {};
-      if (bucket[def.key] != null) continue;
-      bucket[def.key] = { value: fact.value, tag: hit, contextRef: fact.contextRef };
+      const existing = bucket[def.key];
+      const nextRank = unitPreferenceRank(fact.unitRef, def.unit);
+      const prevRank = existing ? unitPreferenceRank(existing.unitRef, def.unit) : -1;
+      const betterUnit = nextRank > prevRank;
+      const sameUnitBetterTag =
+        nextRank === prevRank && existing != null && tagIndex < existing.tagIndex;
+      if (existing != null && !betterUnit && !sameUnitBetterTag) {
+        break;
+      }
+      bucket[def.key] = {
+        value: fact.value,
+        tag: hit,
+        contextRef: fact.contextRef,
+        unitRef: fact.unitRef,
+        tagIndex,
+      };
       byContext.set(fact.contextRef, bucket);
       break;
     }
   }
   return byContext;
+}
+
+/** True when mapped monetary metrics for a context look like USD. */
+export function contextHasPreferredCurrency(
+  metrics: Partial<Record<FinancialMetricKey, MappedXbrlMetric>> | undefined,
+  preferredUnit = "USD"
+): boolean {
+  if (!metrics) return false;
+  const keys: FinancialMetricKey[] = [
+    "revenue",
+    "net_income",
+    "operating_income",
+    "total_assets",
+    "shareholder_equity",
+  ];
+  for (const key of keys) {
+    const pick = metrics[key];
+    if (!pick) continue;
+    if (unitPreferenceRank(pick.unitRef, preferredUnit) >= 3) return true;
+  }
+  return false;
 }

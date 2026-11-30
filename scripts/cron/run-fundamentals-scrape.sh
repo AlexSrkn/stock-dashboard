@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Linux production wrapper for fundamentals scrape (SEC 10-K / 10-Q).
-# Default: incremental (full ingest only when SEC has a newer 10-K/10-Q).
-# Override with FUNDAMENTALS_SCRAPE_ARGS="--force" if needed.
+# Linux production wrapper for fundamentals scrape (SEC 10-K / 10-Q / 20-F / 6-K).
+# Universe: all tickers in `stocks` (job default). Mode: incremental (full ingest
+# only when SEC has a newer financial filing than Postgres).
+# Override with FUNDAMENTALS_SCRAPE_ARGS="--force" or "--sp500" if needed.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"

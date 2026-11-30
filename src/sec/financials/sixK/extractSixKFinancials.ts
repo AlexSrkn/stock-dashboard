@@ -19,7 +19,12 @@ import {
   pickBestSixKFinancialExhibit,
   pickSixKInstanceXml,
 } from "./findFinancialExhibit.js";
-import { mapFactsToMetrics, parseXbrlDocument } from "./parseXbrlDocument.js";
+import {
+  contextHasPreferredCurrency,
+  mapFactsToMetrics,
+  parseXbrlDocument,
+  type MappedXbrlMetric,
+} from "./parseXbrlDocument.js";
 
 export type FilingXbrlSource = "6k-xbrl" | "10q-xbrl" | "10k-xbrl";
 
@@ -50,11 +55,14 @@ function resolveFpForFilingContext(
   contextStart: string | null,
   end: string
 ): NormalizedFiscalPeriod | null {
-  // 10-K "three months ended" at fiscal year-end is Q4 (Company Facts often omits it).
+  // Annual reports: full-year duration → FY; ~90-day column → Q4.
   if (is10KForm(filing.form) && contextStart) {
     const bucket = classifyDuration(durationDays({ start: contextStart, end, val: 0 }));
-    return bucket === "quarter" ? "Q4" : null;
+    if (bucket === "quarter") return "Q4";
+    if (bucket === "annual_ytd") return "FY";
+    return null;
   }
+  if (is10KForm(filing.form) && !contextStart) return "FY";
   const obsLike = {
     form: filing.form,
     fp: contextStart ? "Q2" : "FY",
@@ -95,8 +103,17 @@ function buildRowFromMetrics(
   }
   if (!Object.keys(metricValues).length) return null;
 
+  const form = String(filing.form || "").toUpperCase();
   const reasonLabel =
-    source === "10k-xbrl" ? "10-K" : source === "10q-xbrl" ? "10-Q" : "6-K";
+    source === "10q-xbrl"
+      ? "10-Q"
+      : source === "6k-xbrl"
+        ? "6-K"
+        : form.startsWith("20-F")
+          ? "20-F"
+          : form.startsWith("40-F")
+            ? "40-F"
+            : "10-K";
 
   return {
     end,
@@ -117,17 +134,32 @@ function scoreContextCandidate(
   end: string,
   start: string | null,
   metricCount: number,
-  preferredPeriodEnd: string | null
+  preferredPeriodEnd: string | null,
+  preferAnnual = false,
+  preferredCurrency = false
 ): number {
   let score = metricCount;
   const endDay = end.slice(0, 10);
   if (preferredPeriodEnd && endDay === preferredPeriodEnd) score += 10_000;
+  // Match Company Facts USD columns when a filing also publishes local currency.
+  if (preferredCurrency) score += 4_000;
   if (start) {
     const bucket = classifyDuration(durationDays({ start, end: endDay, val: 0 }));
-    // Prefer standalone quarter over YTD when the filing has both.
-    if (bucket === "quarter") score += 5_000;
-    else if (bucket === "h1_ytd") score += 1_000;
-    else if (bucket === "nine_m_ytd") score += 500;
+    if (preferAnnual) {
+      // 20-F / 10-K annual supplement: prefer the twelve-month column.
+      if (bucket === "annual_ytd") score += 8_000;
+      else if (bucket === "quarter") score += 500;
+      else if (bucket === "h1_ytd") score += 200;
+      else if (bucket === "nine_m_ytd") score += 100;
+    } else if (bucket === "quarter") {
+      score += 5_000;
+    } else if (bucket === "h1_ytd") {
+      score += 1_000;
+    } else if (bucket === "nine_m_ytd") {
+      score += 500;
+    } else if (bucket === "annual_ytd") {
+      score += 200;
+    }
   } else {
     // Instant-only contexts are useful for balance sheet merge, not as the primary row.
     score -= 50;
@@ -139,7 +171,8 @@ function pickBestContextRow(
   filing: SecFinancialFilingRow,
   documentName: string,
   content: string,
-  preferredPeriodEnd: string | null = null
+  preferredPeriodEnd: string | null = null,
+  preferAnnual = false
 ): FinancialPeriodRow | null {
   const parsed = parseXbrlDocument(content);
   const byContext = mapFactsToMetrics(parsed);
@@ -159,7 +192,14 @@ function pickBestContextRow(
     if (!end) continue;
     const metricCount = Object.keys(metrics).length;
     const start = ctx?.start ?? null;
-    const score = scoreContextCandidate(end, start, metricCount, preferredPeriodEnd);
+    const score = scoreContextCandidate(
+      end,
+      start,
+      metricCount,
+      preferredPeriodEnd,
+      preferAnnual,
+      contextHasPreferredCurrency(metrics)
+    );
     if (!best || score > best.score) {
       best = { contextId, end, start, metricCount, score };
     }
@@ -172,25 +212,35 @@ function pickBestContextRow(
 
   // Merge instant (balance-sheet) facts from the same period end into the
   // duration income/cash-flow context — filings usually split them.
-  const merged = { ...(byContext.get(best.contextId) ?? {}) };
+  // Prefer USD instant columns when both local-currency and USD exist.
+  const merged: Partial<Record<string, MappedXbrlMetric>> = {
+    ...(byContext.get(best.contextId) ?? {}),
+  };
   const bestEnd = best.end.slice(0, 10);
+  const preferUsdBalance = contextHasPreferredCurrency(byContext.get(best.contextId));
   for (const [contextId, metrics] of byContext) {
     if (contextId === best.contextId) continue;
     const ctx = parsed.contexts.get(contextId);
     const instant = (ctx?.instant ?? (!ctx?.start ? ctx?.end : null))?.slice(0, 10);
     if (!instant || instant !== bestEnd) continue;
+    if (preferUsdBalance && !contextHasPreferredCurrency(metrics)) continue;
     for (const [key, pick] of Object.entries(metrics)) {
       if (!pick) continue;
-      if (merged[key as keyof typeof merged] != null) continue;
-      merged[key as keyof typeof merged] = pick;
+      if (merged[key] != null) continue;
+      merged[key] = pick;
     }
   }
+  const keepStart =
+    duration === "quarter" ||
+    duration === "h1_ytd" ||
+    duration === "nine_m_ytd" ||
+    duration === "annual_ytd";
   return buildRowFromMetrics(
     filing,
     documentName,
     merged,
     best.end,
-    duration === "quarter" || duration === "h1_ytd" || duration === "nine_m_ytd" ? best.start : null
+    keepStart ? best.start : null
   );
 }
 
@@ -216,6 +266,8 @@ async function loadFilingXbrlDocument(
 export interface ExtractFilingFinancialOptions {
   /** Prefer contexts ending on this date (typically the 10-Q reportDate). */
   preferredPeriodEnd?: string | null;
+  /** Prefer twelve-month (FY) contexts — used for 20-F / 10-K annual lag fill. */
+  preferAnnual?: boolean;
 }
 
 /** Extract one period from a 10-Q / 6-K / 10-K filing's XBRL (instance or exhibit). */
@@ -238,8 +290,15 @@ export async function extractFilingFinancialPeriod(
     options.preferredPeriodEnd?.slice(0, 10) ||
     filing.reportDate?.slice(0, 10) ||
     null;
-  const row = pickBestContextRow(filing, doc.documentName, doc.content, preferred);
+  const row = pickBestContextRow(
+    filing,
+    doc.documentName,
+    doc.content,
+    preferred,
+    Boolean(options.preferAnnual)
+  );
   if (!row) return null;
+  if (options.preferAnnual && row.fp !== "FY") return null;
 
   return {
     filing,
@@ -335,4 +394,45 @@ export async function supplementQuarterlyFromLatestTenQ(
     existingQuarterly,
     options
   );
+}
+
+/**
+ * Add a newer FY row from 20-F / 10-K XBRL when Company Facts annual periods lag
+ * (common for IFRS foreign issuers such as TSM).
+ */
+export async function supplementAnnualFromLatestAnnualFiling(
+  filerCik: number | string,
+  candidateFilings: SecFinancialFilingRow[],
+  existingAnnual: FinancialPeriodRow[],
+  options: SupplementFilingXbrlOptions = {}
+): Promise<FinancialPeriodRow[]> {
+  const maxFilings = Math.min(3, Math.max(1, options.maxFilings ?? 2));
+  const existingEnds = new Set(
+    existingAnnual.map((row) => row.end?.slice(0, 10)).filter(Boolean) as string[]
+  );
+  const added: FinancialPeriodRow[] = [];
+
+  for (const filing of candidateFilings.slice(0, maxFilings)) {
+    try {
+      const result = await extractFilingFinancialPeriod(filerCik, filing, {
+        preferredPeriodEnd: filing.reportDate,
+        preferAnnual: true,
+      });
+      if (!result?.row || result.row.fp !== "FY") continue;
+      const endKey = result.row.end?.slice(0, 10);
+      if (!endKey || existingEnds.has(endKey)) continue;
+      existingEnds.add(endKey);
+      const [enriched] = enrichPeriodRows([result.row], "annual", {
+        annual: [...existingAnnual, ...added],
+        quarterly: [],
+      });
+      added.push(enriched ?? result.row);
+      break;
+    } catch {
+      // Non-fatal — companyfacts remains primary.
+    }
+  }
+
+  if (!added.length) return existingAnnual;
+  return [...existingAnnual, ...added].sort((a, b) => String(b.end).localeCompare(String(a.end)));
 }

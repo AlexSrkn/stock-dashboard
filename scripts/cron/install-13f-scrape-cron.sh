@@ -4,10 +4,15 @@
 # Usage (on the production server, from repo root):
 #   bash scripts/cron/install-13f-scrape-cron.sh
 #   bash scripts/cron/install-13f-scrape-cron.sh --time 03:00 --tz Europe/Berlin
+#   bash scripts/cron/install-13f-scrape-cron.sh --window current
 #   bash scripts/cron/install-13f-scrape-cron.sh --window q3-2026
+#   bash scripts/cron/install-13f-scrape-cron.sh --daily
 #
-# Default window mode q3-2026: every night at 03:00 Europe/Berlin from 1 Oct through 16 Nov
-# (Q3 13F filing season). Outside that range, no cron entries fire.
+# Default window=current: installs cron lines for the active SEC 13F season
+# (today in America/New_York), e.g. Q3 → Oct 1–Nov 16, Q4 → Dec 31–Feb 16.
+#
+# Note: calendar October is Q3 filing season (period ended Sep 30), not Q4.
+# Q4 filings open Dec 31 and run through mid-February.
 #
 # Preserves other crontab entries (including InvestAtlant daily-scrape).
 set -euo pipefail
@@ -18,8 +23,8 @@ BOOT_LOG="$ROOT/data/logs/cron-13f-scrape.log"
 MARKER="# InvestAtlant 13f-scrape"
 TIME="03:00"
 TZ_NAME="Europe/Berlin"
-# daily | q3-2026 (Oct 1–Nov 16) | q2-2026 (Jun 30–Aug 14) | custom via --cron-spec later
-WINDOW="q3-2026"
+# current | daily | q1 | q2 | q3 | q4 | q3-2026 | q2-2026 | …
+WINDOW="current"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -63,24 +68,110 @@ fi
 
 BASH_BIN="$(command -v bash || echo /bin/bash)"
 
+# Resolve "current" from US Eastern calendar (matches src/jobs/thirteenFFilingWindows.ts).
+resolve_current_quarter() {
+  local ymd month day year
+  ymd="$(TZ=America/New_York date +%Y-%m-%d)"
+  year="${ymd:0:4}"
+  month="${ymd:5:2}"
+  day="${ymd:8:2}"
+  # Q4 spillover: Jan 1 – Feb 16 → prior year's Q4
+  if [[ "$month" == "01" ]] || { [[ "$month" == "02" ]] && ((10#$day <= 16)); }; then
+    echo "q4-$((year - 1))"
+    return
+  fi
+  if [[ "$ymd" > "$year-03-30" && "$ymd" < "$year-05-16" ]]; then
+    echo "q1-$year"
+    return
+  fi
+  if [[ "$ymd" > "$year-06-29" && "$ymd" < "$year-08-15" ]]; then
+    echo "q2-$year"
+    return
+  fi
+  if [[ "$ymd" > "$year-09-29" && "$ymd" < "$year-11-17" ]]; then
+    echo "q3-$year"
+    return
+  fi
+  if [[ "$ymd" > "$year-12-30" ]]; then
+    echo "q4-$year"
+    return
+  fi
+  echo ""
+}
+
+if [[ "$WINDOW" == "current" ]]; then
+  WINDOW="$(resolve_current_quarter)"
+  if [[ -z "$WINDOW" ]]; then
+    echo "No active 13F filing window today (US Eastern). Use --window q3 / q4 / daily, or wait until the season opens." >&2
+    echo "  Q1: Mar 31–May 15 | Q2: Jun 30–Aug 14 | Q3: Sep 30–Nov 16 | Q4: Dec 31–Feb 16" >&2
+    exit 1
+  fi
+  echo "Resolved --window current → $WINDOW"
+fi
+
+# Normalize aliases: q3 → q3-<year>, q3-2026 stays
+case "$WINDOW" in
+  q1|q2|q3|q4)
+    WINDOW="${WINDOW}-$(TZ=America/New_York date +%Y)"
+    # Q4 in Jan/Feb should target prior year
+    if [[ "$WINDOW" == q4-* ]]; then
+      mon="$(TZ=America/New_York date +%m)"
+      if [[ "$mon" == "01" || "$mon" == "02" ]]; then
+        WINDOW="q4-$(( $(TZ=America/New_York date +%Y) - 1 ))"
+      fi
+    fi
+    ;;
+esac
+
+append_window_lines() {
+  local label="$1"
+  shift
+  local year="${label##*-}"
+  local q="${label%%-*}"
+  case "$q" in
+    q1)
+      # Mar 31 – May 15
+      CRON_LINES+=("$MIN $HOUR 31 3 * $BASH_BIN $WRAPPER >> $BOOT_LOG 2>&1 $MARKER")
+      CRON_LINES+=("$MIN $HOUR 1-30 4 * $BASH_BIN $WRAPPER >> $BOOT_LOG 2>&1 $MARKER")
+      CRON_LINES+=("$MIN $HOUR 1-15 5 * $BASH_BIN $WRAPPER >> $BOOT_LOG 2>&1 $MARKER")
+      ;;
+    q2)
+      # Jun 30 – Aug 14
+      CRON_LINES+=("$MIN $HOUR 30-31 6 * $BASH_BIN $WRAPPER >> $BOOT_LOG 2>&1 $MARKER")
+      CRON_LINES+=("$MIN $HOUR 1-31 7 * $BASH_BIN $WRAPPER >> $BOOT_LOG 2>&1 $MARKER")
+      CRON_LINES+=("$MIN $HOUR 1-14 8 * $BASH_BIN $WRAPPER >> $BOOT_LOG 2>&1 $MARKER")
+      ;;
+    q3)
+      # Sep 30 – Nov 16 (often called “Q4 season” on the calendar — still Q3 reports)
+      CRON_LINES+=("$MIN $HOUR 30 9 * $BASH_BIN $WRAPPER >> $BOOT_LOG 2>&1 $MARKER")
+      CRON_LINES+=("$MIN $HOUR 1-31 10 * $BASH_BIN $WRAPPER >> $BOOT_LOG 2>&1 $MARKER")
+      CRON_LINES+=("$MIN $HOUR 1-16 11 * $BASH_BIN $WRAPPER >> $BOOT_LOG 2>&1 $MARKER")
+      ;;
+    q4)
+      # Dec 31 – Feb 16 (spans year boundary)
+      CRON_LINES+=("$MIN $HOUR 31 12 * $BASH_BIN $WRAPPER >> $BOOT_LOG 2>&1 $MARKER")
+      CRON_LINES+=("$MIN $HOUR 1-31 1 * $BASH_BIN $WRAPPER >> $BOOT_LOG 2>&1 $MARKER")
+      CRON_LINES+=("$MIN $HOUR 1-16 2 * $BASH_BIN $WRAPPER >> $BOOT_LOG 2>&1 $MARKER")
+      ;;
+    *)
+      echo "Unknown quarter in window label: $label" >&2
+      exit 1
+      ;;
+  esac
+  # year is unused in cron month/day form but kept for logging clarity
+  : "$year"
+}
+
 CRON_LINES=()
 case "$WINDOW" in
   daily)
     CRON_LINES+=("$MIN $HOUR * * * $BASH_BIN $WRAPPER >> $BOOT_LOG 2>&1 $MARKER")
     ;;
-  q3-2026|q3)
-    # 1 Oct – 31 Oct, then 1 Nov – 16 Nov (user window for Q3 filings)
-    CRON_LINES+=("$MIN $HOUR 1-31 10 * $BASH_BIN $WRAPPER >> $BOOT_LOG 2>&1 $MARKER")
-    CRON_LINES+=("$MIN $HOUR 1-16 11 * $BASH_BIN $WRAPPER >> $BOOT_LOG 2>&1 $MARKER")
-    ;;
-  q2-2026|q2)
-    # 30 Jun – 31 Jul, then 1 Aug – 14 Aug
-    CRON_LINES+=("$MIN $HOUR 30-31 6 * $BASH_BIN $WRAPPER >> $BOOT_LOG 2>&1 $MARKER")
-    CRON_LINES+=("$MIN $HOUR 1-31 7 * $BASH_BIN $WRAPPER >> $BOOT_LOG 2>&1 $MARKER")
-    CRON_LINES+=("$MIN $HOUR 1-14 8 * $BASH_BIN $WRAPPER >> $BOOT_LOG 2>&1 $MARKER")
+  q1-*|q2-*|q3-*|q4-*)
+    append_window_lines "$WINDOW"
     ;;
   *)
-    echo "Unknown --window (use daily, q3-2026, or q2-2026)" >&2
+    echo "Unknown --window (use current, daily, q1, q2, q3, q4, or q3-2026)" >&2
     exit 1
     ;;
 esac

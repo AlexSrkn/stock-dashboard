@@ -92,6 +92,26 @@ test("parseXbrlDocument extracts IFRS revenue from standalone instance XML", () 
   assert.equal(metrics?.net_income?.value, 8_500_000_000);
 });
 
+test("mapFactsToMetrics prefers USD over local-currency facts", () => {
+  const xml = `
+    <context id="c-twd">
+      <period><startDate>2025-01-01</startDate><endDate>2025-12-31</endDate></period>
+    </context>
+    <context id="c-usd">
+      <period><startDate>2025-01-01</startDate><endDate>2025-12-31</endDate></period>
+    </context>
+    <ifrs-full:Revenue contextRef="c-twd" decimals="-6" unitRef="twd">3809054300000</ifrs-full:Revenue>
+    <ifrs-full:ProfitLoss contextRef="c-twd" decimals="-6" unitRef="twd">1695124900000</ifrs-full:ProfitLoss>
+    <ifrs-full:RevenueFromContractsWithCustomers contextRef="c-usd" decimals="-6" unitRef="usd">121423500000</ifrs-full:RevenueFromContractsWithCustomers>
+    <ifrs-full:ProfitLoss contextRef="c-usd" decimals="-6" unitRef="usd">54036500000</ifrs-full:ProfitLoss>
+  `;
+  const parsed = parseXbrlDocument(xml);
+  const mapped = mapFactsToMetrics(parsed);
+  assert.equal(mapped.get("c-usd")?.revenue?.value, 121_423_500_000);
+  assert.equal(mapped.get("c-usd")?.revenue?.unitRef, "usd");
+  assert.equal(mapped.get("c-twd")?.revenue?.unitRef, "twd");
+});
+
 test("shouldSupplementFromSixK when newer financial 6-K exists", () => {
   const submissions = {
     filings: {

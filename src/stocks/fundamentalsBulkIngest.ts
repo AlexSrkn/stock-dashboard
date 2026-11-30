@@ -113,8 +113,8 @@ export async function loadStoredFundamentalsFreshness(
     max_end: string | null;
   }>(
     `SELECT UPPER(BTRIM(ticker)) AS ticker,
-            MAX(filed_date)::text AS max_filed,
-            MAX(period_end)::text AS max_end
+            to_char(MAX(filed_date), 'YYYY-MM-DD') AS max_filed,
+            to_char(MAX(period_end), 'YYYY-MM-DD') AS max_end
      FROM sec_financial_period
      WHERE ticker IS NOT NULL AND BTRIM(ticker) <> ''
      GROUP BY UPPER(BTRIM(ticker))`
